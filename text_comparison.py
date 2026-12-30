@@ -3,17 +3,7 @@
 import difflib
 import re
 from dataclasses import dataclass, asdict
-import pymupdf
-
-
-def read_pdf(doc_name: str) -> str:
-    with pymupdf.open(doc_name) as doc:
-        text = "\n".join(page.get_text() for page in doc)
-
-    text = " ".join(text.split())
-    
-    return text
-
+from ingestion import read_risk_and_management
 
 @dataclass
 class Change:
@@ -44,12 +34,10 @@ def word_changes(old: str, new: str) -> list[Change]:
     return diff(old.split(), new.split())
 
 
-#first text toyota
+old = read_risk_and_management("AAPL", 1)
+new = read_risk_and_management("AAPL", 2)
 
-old = read_pdf("_FY 2025 ended March 31, 2025.pdf")
-new = read_pdf("_FY 2026 ended March 31, 2026.pdf")
-
-for c in sentence_changes(old,new):
+for c in word_changes(old,new):
     print(c.kind, c.old, c.new, sep="\n", end="\n\n")
      
  
