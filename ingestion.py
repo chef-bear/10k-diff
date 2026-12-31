@@ -5,7 +5,7 @@ from edgar import Company, set_identity
 
 load_dotenv()
 
-def read_risk_and_management(company_ticker: str, past_num_yrs: int) -> dict:
+def read_risk_and_management(company_ticker: str, past_num_yrs: int) -> list:
     set_identity(os.getenv("email"))  
     company = Company(company_ticker)
     filings = company.get_filings(form="10-K",  amendments = False)
@@ -14,29 +14,55 @@ def read_risk_and_management(company_ticker: str, past_num_yrs: int) -> dict:
         print("no 10k")
         return
     
-    risk_factors_text_pairs = []
-    management_discussion_text_pairs = []
-    
-    for i in range(past_num_yrs - 1):
-        tenk_latest = filings[i].obj()
-        tenk_prev = filings[i+1].obj()
-        
-        if  hasattr(tenk_latest, "risk_factors") and tenk_latest.risk_factors:
-        # Extract only Item 1A (Risk Factors)
-            risk_factors_text_pairs.append([tenk_latest.risk_factors, tenk_prev.risk_factors])
+    records = []
 
-        else:
-            print("no risk factors found or no 10k\n")
+    for i in range(min(past_num_yrs, len(filings))):
+        filing = filings[i]  
+
+        try:
+            tenk_current = filing.obj()
+        except Exception as e:
+            print(f"[{filing.accession_no}] could not parse 10-K: {e}")
             continue
 
-        if hasattr(tenk_latest, "management_discussion") and tenk_latest.management_discussion:
-            management_discussion_text_pairs.append([tenk_latest.management_discussion,tenk_prev.management_discussion])
+        period = filing.period_of_report 
+        label = f"{company_ticker} FY{str(period)[:4] if period else '?'} ({filing.accession_no})"
 
-        else:
-            print("no management discussion found or no 10k\n")
+        risk_factors = tenk_current.risk_factors or None
+        mdna = tenk_current.management_discussion or None
+
+        if risk_factors is None and mdna is None:
+            print(f"{label}: no Item 1A or Item 7 found, skipping")
             continue
-        
-    return{"1A": risk_factors_text_pairs, "7":management_discussion_text_pairs}
+
+        if risk_factors is None:
+            print(f"{label}: no Item 1A (risk factors) found")
+        if mdna is None:
+            print(f"{label}: no Item 7 (MD&A) found")
+
+        # length of filing check
+        for name, text in (("Item 1A", risk_factors), ("Item 7", mdna)):
+            if text is not None and len(text.split()) < 1000:
+                print(f"{label}: {name} is only {len(text.split())} words, check extraction")
+
+        record_per_filing = {
+            "ticker": company_ticker.upper(),
+            "cik": filing.cik,
+            "accession_no": filing.accession_no,
+            "fiscal_year": int(str(period)[:4]) if period else None,
+            "period_of_report": str(period) if period else None,
+            "filing_date": str(filing.filing_date),
+            "sections": {
+                "1A": risk_factors,  # None if missing
+                "7": mdna,           # None if missing
+            },
+        }
+        records.append(record_per_filing)
+
+    return records
 
 if __name__ == "__main__":
     result = read_risk_and_management("F", 5)
+    for r in result or []:
+        wc = {k: len(v.split()) if v else None for k, v in r["sections"].items()}
+        print(f'{r["ticker"]} FY{r["fiscal_year"]} | filed {r["filing_date"]} | {r["accession_no"]} | 1A: {wc["1A"]} words | 7: {wc["7"]} words')

@@ -34,8 +34,6 @@ def word_changes(old: str, new: str) -> list[Change]:
     return diff(old.split(), new.split())
 
 
-old = read_risk_and_management("AAPL", 1)
-new = read_risk_and_management("AAPL", 2)
 
 for c in word_changes(old,new):
     print(c.kind, c.old, c.new, sep="\n", end="\n\n")
