@@ -10,6 +10,8 @@ class Change:
     kind: str       # "insert", "delete" or "replace"
     old: list[str]  # sentences from last year (empty for insert)
     new: list[str]  # sentences from this year (empty for delete)
+  
+    numeric_only: bool = False
 
 
 def sentences(text: str) -> list[str]:
@@ -150,7 +152,13 @@ def normalize_text (original_text: str)->str:
     text = original_text.replace('\r\n', '\n').replace('\r', '\n')
     
     text = text.translate(CHAR_MAP)
-    
+
+    text = re.sub(
+        r'\s*\n[ \t]*\d{1,3}[ \t]*\n\s*Item\s+\d+[A-Z]?\.[^\n]*\(Continued\)[ \t]*(?:\n\s*)?',
+        ' ',
+        text,
+    )
+
     text = re.sub(r'([A-Za-z])[-‐‑]\s*\n\s*([a-z])', r'\1\2', text)
 
     text = re.sub(r'(?m)^[ \t]*[•▪▸◦●·\uf0b7*–—][ \t]*', '- ', text)
@@ -164,6 +172,43 @@ def normalize_text (original_text: str)->str:
     return text.strip()
 
 
+
+MONTHS = r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?"
+SCALE = r"(?:\s*(?:thousand|million|billion|trillion)\b)?"
+NUMBER = r"\d[\d,]*(?:\.\d+)?"
+
+MASK_RE = re.compile(
+    r"(?P<protect>"
+    r"\b(?:Items?|Sections?|Rules?|Notes?|Parts?|Tier|Level|Phase|Article|Chapter|Regulation)\s+\d+[A-Za-z]?(?:\(\w+\))*"
+    r"|\b\d{1,2}-[A-Z]\b"          # form names: 10-K, 10-Q, 8-K, 20-F
+    r"|\b401\(k\)"
+    r"|\bCOVID-19\b"
+    r"|\bS&P\s*500\b"
+    r")"
+    rf"|(?P<date>\b{MONTHS}\s+\d{{1,2}},\s+\d{{4}}\b|\b{MONTHS}\s+\d{{4}}\b)"   # December 31, 2024 / December 2024
+    rf"|(?P<money>\(?\$\s?\(?{NUMBER}\)?{SCALE})"                                # $176.2 billion, ($12), $(12) million
+    rf"|(?P<pct>\(?-?{NUMBER}\)?\s?(?:%|percent\b|percentage points?\b|basis points\b|bps\b))"
+    r"|(?P<year>\b(?:19|20)\d{2}\b)"                                             # 2024, fiscal 2023
+    rf"|(?P<num>\b{NUMBER}{SCALE})",                                             # 1,250 dealers, 4.2 million
+)
+
+
+def _mask_match(m: re.Match) -> str:
+    if m.group("protect"):
+        return m.group(0)                    # leave references untouched
+    return f"<{m.lastgroup.upper()}>"        # e.g. <MONEY>, <PCT>, <YEAR>
+
+
+def mask_numbers(text: str) -> str:
+    masked = MASK_RE.sub(_mask_match, text)
+    return " ".join(masked.split())          # ignore whitespace-only differences
+
+
+def is_numeric_only(old: str, new: str) -> bool:
+    return old != new and mask_numbers(old) == mask_numbers(new)
+
+
+
 if __name__ == "__main__":
     records = read_risk_and_management("F", 5)
     for p in make_pairs(records or []):
@@ -175,9 +220,17 @@ if __name__ == "__main__":
        
         list_of_changes = diff(old_sentences, new_sentences)
 
-        print(f"\n=== {p.ticker} Item {p.section} FY{p.old_year} -> FY{p.new_year}: {len(list_of_changes)} changes ===")
-
+        SHOW_NUMERIC = False
         for change in list_of_changes:
+            if change.kind == "replace":
+                change.numeric_only = is_numeric_only(" ".join(change.old), " ".join(change.new))
+        n_numeric = sum(c.numeric_only for c in list_of_changes)
+        print(f"\n=== {p.ticker} Item {p.section} FY{p.old_year} -> FY{p.new_year}: "
+              f"{len(list_of_changes) - n_numeric} changes (+{n_numeric} number-only) ===")
+   
+        for change in list_of_changes:
+            if change.numeric_only and not SHOW_NUMERIC:
+                continue
             if change.kind == "insert":
                 print("\nADDED:  ", " ".join(change.new))
                 continue
