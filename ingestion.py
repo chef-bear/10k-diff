@@ -59,6 +59,8 @@ def read_risk_and_management(company_ticker: str, past_num_yrs: int) -> list:
         }
         records.append(record_per_filing)
 
+    records.sort(key=lambda r: r["fiscal_year"] or 0)
+
     return records
 
 if __name__ == "__main__":
