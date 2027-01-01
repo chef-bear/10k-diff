@@ -13,7 +13,7 @@ class Change:
 
 
 def sentences(text: str) -> list[str]:
-    parts = re.split(r"(?<=[.!?])\s+", text)
+    parts = re.split(r"(?<![A-Z]\.[A-Z]\.)(?<=[.!?])\s+", text)
     return [s.strip() for s in parts if s.strip()]
 
 
@@ -32,6 +32,41 @@ def sentence_changes(old: str, new: str) -> list[Change]:
 
 def word_changes(old: str, new: str) -> list[Change]:
     return diff(old.split(), new.split())
+
+
+def similarity(old: str, new: str) -> float:
+    return difflib.SequenceMatcher(None, old.split(), new.split(), autojunk=False).ratio()
+
+def word_ops(old: str, new: str) -> list[tuple[str, list[str], list[str]]]:
+    a, b = old.split(), new.split()
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    return [(tag, a[i1:i2], b[j1:j2]) for tag, i1, i2, j1, j2 in sm.get_opcodes()]
+
+RED, GREEN, RESET = "\033[31m", "\033[32m", "\033[0m"
+
+
+def mark_removed(words: list[str], color: bool) -> str:
+    text = " ".join(words)
+    return f"{RED}[-{text}-]{RESET}" if color else f"[-{text}-]"
+
+
+def mark_added(words: list[str], color: bool) -> str:
+    text = " ".join(words)
+    return f"{GREEN}{{+{text}+}}{RESET}" if color else f"{{+{text}+}}"
+
+
+def render_inline(old: str, new: str, color: bool = False) -> str:
+    out = []
+    for tag, old_words, new_words in word_ops(old, new):
+        if tag == "equal":
+            out.append(" ".join(old_words))
+        elif tag == "delete":
+            out.append(mark_removed(old_words, color))
+        elif tag == "insert":
+            out.append(mark_added(new_words, color))
+        else:  
+            out.append(mark_removed(old_words, color) + mark_added(new_words, color))
+    return " ".join(out)
 
 SECTIONS = ("1A", "7")
 
@@ -92,11 +127,72 @@ def make_pairs(records: list[dict]) -> list[Pair]:
             ))
     return pairs
 
+CHAR_MAP = str.maketrans({
+    # Standardize curly quotes & primes to straight quotes
+    '\u2018': "'",  # ‘
+    '\u2019': "'",  # ’
+    '\u201a': "'",  # ‚
+    '\u201b': "'",  # ‛
+    '\u2032': "'",  # ′ (prime)
+    '\u201c': '"',  # “
+    '\u201d': '"',  # ”
+    '\u201e': '"',  # „
+    '\u201f': '"',  # ‟
+    '\u2033': '"',  # ″ (double prime)
+    # Normalize non-breaking & special spaces to regular space
+    '\u00a0': ' ',  # Non-breaking space
+    '\u200b': '',  # Zero-width space
+    # Remove soft hyphens (invisible line-break hints)
+    '\u00ad': '',
+})
+
+def normalize_text (original_text: str)->str:
+    text = original_text.replace('\r\n', '\n').replace('\r', '\n')
+    
+    text = text.translate(CHAR_MAP)
+    
+    text = re.sub(r'([A-Za-z])[-‐‑]\s*\n\s*([a-z])', r'\1\2', text)
+
+    text = re.sub(r'(?m)^[ \t]*[•▪▸◦●·\uf0b7*–—][ \t]*', '- ', text)
+
+    text = re.sub(r'[ \t]+', ' ', text)
+
+    text = re.sub(r'(?m) +$', '', text)
+
+    text = re.sub(r'\n{3,}', '\n\n', text)
+
+    return text.strip()
+
 
 if __name__ == "__main__":
     records = read_risk_and_management("F", 5)
     for p in make_pairs(records or []):
-        n = len(sentence_changes(p.old_text, p.new_text))
-        print(f"{p.ticker} Item {p.section} FY{p.old_year}->FY{p.new_year}: {n} sentence changes")
- 
-            
+        p.old_text = normalize_text(p.old_text)
+        p.new_text = normalize_text(p.new_text)
+        old_sentences = sentences(p.old_text)
+        new_sentences = sentences(p.new_text)
+        
+       
+        list_of_changes = diff(old_sentences, new_sentences)
+
+        print(f"\n=== {p.ticker} Item {p.section} FY{p.old_year} -> FY{p.new_year}: {len(list_of_changes)} changes ===")
+
+        for change in list_of_changes:
+            if change.kind == "insert":
+                print("\nADDED:  ", " ".join(change.new))
+                continue
+            if change.kind == "delete":
+                print("\nREMOVED:", " ".join(change.old))
+                continue
+        
+            old_words = ' '.join(change.old)
+            new_words = ' '.join(change.new)
+
+       
+            similarity_score = similarity(old_words, new_words)
+           
+            if similarity_score >= 0.5:
+                print(f"\nEDITED (similarity {similarity_score:.2f}):", render_inline(old_words, new_words, color=True))
+            else:
+                print("\nREMOVED:", old_words)
+                print("ADDED:  ", new_words)
